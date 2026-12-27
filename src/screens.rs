@@ -108,7 +108,7 @@ impl App {
         });
     }
 
-    /// The icon of the app. `falls` is how far above its place each letter still is, in radii.
+    /// The logo of the intro. `falls` is how far above its place each letter still is, in radii.
     fn draw_logo(&self, ui: &Ui, (x, y): (f32, f32), r: f32, falls: [f32; 4]) {
         const TRIANGLES: [(f32, f32, f32); 6] = [
             (-0.55, 0.35, 0.42),
