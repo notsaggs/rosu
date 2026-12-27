@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,31 @@ pub enum Sort {
     Title,
     Artist,
     Stars,
+}
+
+/// How many frames are drawn each second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameRate {
+    /// 60, to save power.
+    Low,
+    /// As many as the screen shows.
+    Screen,
+    /// 240, whatever the screen shows: each frame it does show is a newer one.
+    High,
+    Unlimited,
+}
+
+impl FrameRate {
+    /// Whether frames wait for the screen, and the shortest time between two of them otherwise.
+    /// More frames than it shows are only worth it during a song.
+    pub fn pace(self, playing: bool) -> (bool, Option<Duration>) {
+        match self {
+            Self::Low => (true, Some(Duration::from_secs(1) / 60)),
+            Self::High if playing => (false, Some(Duration::from_secs(1) / 240)),
+            Self::Unlimited if playing => (false, None),
+            _ => (true, None),
+        }
+    }
 }
 
 /// How the app sits on the desktop.
@@ -65,6 +91,7 @@ pub struct Config {
     /// Virtual-key code that starts the song over when held.
     pub restart_key: u16,
     pub always_on_top: bool,
+    pub frame_rate: FrameRate,
     /// 0 shows every key count.
     pub key_filter: u8,
     pub sort: Sort,
@@ -95,6 +122,7 @@ impl Default for Config {
             mods: Mods::default(),
             restart_key: 0xa0, // left Shift
             always_on_top: true,
+            frame_rate: FrameRate::Screen,
             key_filter: 4,
             sort: Sort::Title,
             osu_folder: None,
@@ -315,6 +343,20 @@ mod tests {
             b.dedup();
             assert_eq!(b.len(), usize::from(keys), "duplicate key in {keys}K");
         }
+    }
+
+    #[test]
+    fn extra_frames_are_only_drawn_during_songs() {
+        for rate in [FrameRate::Screen, FrameRate::High, FrameRate::Unlimited] {
+            assert_eq!(rate.pace(false), (true, None), "{rate:?} in the menu");
+        }
+        assert_eq!(FrameRate::Unlimited.pace(true), (false, None));
+        let (synced, period) = FrameRate::High.pace(true);
+        assert!(!synced && period.unwrap() < Duration::from_millis(5));
+        // The low one saves power everywhere.
+        assert_eq!(FrameRate::Low.pace(true), FrameRate::Low.pace(false));
+        // Settings from before there was a choice.
+        assert_eq!(serde_json::from_str::<Config>("{}").unwrap().frame_rate, FrameRate::Screen);
     }
 
     #[test]

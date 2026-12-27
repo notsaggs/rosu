@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -311,6 +311,39 @@ fn remember_pointer(shared: &Shared, hwnd: HWND, (x, y): (i32, i32)) {
     }
     let packed = (p.x as u32 as u64) << 32 | p.y as u32 as u64;
     shared.pointer.store(packed, Ordering::Relaxed);
+}
+
+/// Goes off after times that are too short for the timeouts of `Window::wait`.
+pub struct Alarm(HANDLE);
+
+impl Alarm {
+    pub fn new() -> Option<Self> {
+        let access = TIMER_ALL_ACCESS.0;
+        let precise = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION;
+        // Windows before 10 1803 only has the coarse kind.
+        unsafe {
+            CreateWaitableTimerExW(None, None, precise, access)
+                .or_else(|_| CreateWaitableTimerExW(None, None, 0, access))
+                .ok()
+                .map(Self)
+        }
+    }
+
+    /// Something to wait on that is signalled once `time` has passed.
+    pub fn after(&self, time: Duration) -> Option<HANDLE> {
+        // Negative times count from now, in steps of 100 ns.
+        let time = -(time.as_nanos() as i64 / 100).max(1);
+        unsafe { SetWaitableTimer(self.0, &time, 0, None, None, false).ok()? };
+        Some(self.0)
+    }
+}
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// Human-readable name of a key in the user's keyboard layout.

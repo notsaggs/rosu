@@ -22,7 +22,7 @@ use crate::playfield::{View, ease_out};
 use crate::skin::{RawSkin, SkinArt};
 use crate::theme::Theme;
 use crate::ui::{Pointer, Ui};
-use crate::window::{self, Cursor, Input, Window};
+use crate::window::{self, Alarm, Cursor, Input, Window};
 
 const VK_BACK: u16 = 0x08;
 const VK_TAB: u16 = 0x09;
@@ -432,20 +432,30 @@ impl App {
 
     fn main_loop(&mut self) {
         let mut frame_ready = false;
+        let alarm = Alarm::new();
+        let mut due = Instant::now();
         while !self.quit {
             let now = Instant::now();
             let minimized = self.window().minimized();
             let animating =
                 !minimized && (self.playing() || self.intro.is_some() || now < self.redraw_until);
+            let (synced, period) = self.config.frame_rate.pace(self.playing());
             let waitable: Option<HANDLE> =
                 self.gfx.as_ref().and_then(Gfx::frame_ready).filter(|_| animating && !frame_ready);
-            let timeout = match (animating, frame_ready) {
-                (true, true) => 0,
-                (true, false) => 100,
-                // Nothing moves: sleep, waking up now and then for previews and saving.
-                (false, _) => 200,
-            };
-            frame_ready |= self.window().wait(waitable, Some(timeout));
+            let early = due.saturating_duration_since(now);
+            if animating && frame_ready && !early.is_zero() {
+                // There is room for a frame, but it is not time for it yet.
+                let alarm = alarm.as_ref().and_then(|a| a.after(early));
+                self.window().wait(alarm, Some(early.as_millis() as u32 + 1));
+            } else {
+                let timeout = match (animating, frame_ready) {
+                    (true, true) => 0,
+                    (true, false) => 100,
+                    // Nothing moves: sleep, waking up now and then for previews and saving.
+                    (false, _) => 200,
+                };
+                frame_ready |= self.window().wait(waitable, Some(timeout));
+            }
 
             while let Ok(input) = self.window().input.try_recv() {
                 self.redraw_until = Instant::now() + Duration::from_millis(900);
@@ -455,8 +465,14 @@ impl App {
             self.tick(Instant::now());
             // A lost signal must not stop the drawing for good.
             let overdue = self.last_frame.elapsed() > Duration::from_millis(150);
-            if animating && (frame_ready || waitable.is_none() || overdue) {
-                self.frame(Instant::now());
+            let now = Instant::now();
+            if animating && now >= due && (frame_ready || waitable.is_none() || overdue) {
+                if let Some(gfx) = &self.gfx {
+                    gfx.synced.set(synced);
+                }
+                // A late frame does not make the next one early.
+                due = period.map_or(now, |period| (due + period).max(now));
+                self.frame(now);
                 frame_ready = false;
             }
         }
@@ -741,7 +757,7 @@ impl App {
         let right = !has_line || right_room >= wide - 60.0 || right_room >= left_room;
         let (lead_inside, w, h) = if self.side.open > 0.0 {
             let content = self.panel_height() + side::PANEL.1;
-            let room = if has_line { anchor.h.max(600.0) } else { work.h };
+            let room = if has_line { (anchor.h + 60.0).max(600.0) } else { work.h };
             let glide = (lead - closed) * ease_out(self.side.open);
             (closed + glide, wide, content.min(room).min(work.h))
         } else if self.side.words > 0.0 {

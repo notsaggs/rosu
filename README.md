@@ -32,6 +32,8 @@ Windows may ask before it opens the first time.
   death, Easy, Never fail, Mirror, Random and Autoplay.
 - **Only the hit sounds you want.** Notes play your skin's plain hit. The sounds that come with maps
   can be turned on in Settings.
+- **The frame rate you want.** As many frames as your screen shows, 60 to save power, 240, or no
+  limit for the least delay. Hits are timed when the key arrives, whatever the frame rate.
 - **osu!'s rules.** Timing windows, long notes, health, score and scroll speed follow osu!stable.
 - **Portable.** One file of about 4 MB. Settings and scores are kept in a `data` folder beside it.
 - **Offline.** No account and no updates to wait for: nothing you play or own is sent anywhere.

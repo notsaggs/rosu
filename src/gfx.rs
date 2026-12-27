@@ -230,6 +230,8 @@ pub struct Gfx {
     /// The main window first, then its panes.
     surfaces: Vec<Surface>,
     current: Cell<usize>,
+    /// Whether the frames of the main window wait for the screen.
+    pub synced: Cell<bool>,
     factory: ID2D1Factory1,
     ctx: ID2D1DeviceContext,
     write: IDWriteFactory,
@@ -314,6 +316,7 @@ impl Gfx {
                 dxgi,
                 surfaces: Vec::new(),
                 current: Cell::new(0),
+                synced: Cell::new(true),
                 brush,
                 round,
                 layouts: Default::default(),
@@ -426,7 +429,10 @@ impl Gfx {
             // Only the main window sets the pace.
             let index = self.current.get();
             match &self.surfaces[index].swap {
-                Some(swap) => swap.chain.Present(u32::from(index == 0), DXGI_PRESENT(0)).ok(),
+                Some(swap) => {
+                    let wait = index == 0 && self.synced.get();
+                    swap.chain.Present(u32::from(wait), DXGI_PRESENT(0)).ok()
+                }
                 None => Ok(()),
             }
         }
@@ -993,7 +999,8 @@ unsafe fn create_swap(dxgi: &IDXGIDevice1, window: HWND, size: (u32, u32)) -> Re
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            // One on the screen, one waiting and one to draw on, for more frames than it shows.
+            BufferCount: 3,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,

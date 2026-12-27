@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use crate::app::{App, Overlay, RESTART_KEY, Screen, side};
-use crate::config::{Direction, Layout, Sort};
+use crate::config::{Direction, FrameRate, Layout, Sort};
 use crate::gfx::{Align, BLACK, Color, Font, Rect, WHITE, rect, rgb, vertical, vertical_stops};
 use crate::library::Entry;
 use crate::mods::Mods;
@@ -28,10 +28,17 @@ const ROW: f32 = 62.0;
 /// Height of an option in the menu beside the game.
 const LINE: f32 = 38.0;
 /// How many options each menu has.
-const SETTINGS: usize = 15;
+const SETTINGS: usize = 16;
 /// Room for the heart under the words of the menu.
 const SUPPORT: f32 = 44.0;
 const MODS: usize = 12;
+/// What each frame rate is good for.
+const FRAME_RATES: [&str; 4] = [
+    "The least work for your PC",
+    "As many frames as your screen shows",
+    "Less delay in songs, more work for your PC",
+    "The least delay in songs, the most work",
+];
 
 enum Action {
     None,
@@ -1673,6 +1680,13 @@ impl App {
             let selected = usize::from(app.config.full_screen == Layout::Blades);
             if let Some(i) = ui.segments(line, &["Dock", "Blades"], selected) {
                 app.set_full_screen_style([Layout::Dock, Layout::Blades][i]);
+            }
+            let line = row(app, "Frame rate", FRAME_RATES[app.config.frame_rate as usize]);
+            let selected = app.config.frame_rate as usize;
+            if let Some(i) = ui.segments(line, &["60", "Screen", "240", "No limit"], selected) {
+                app.config.frame_rate =
+                    [FrameRate::Low, FrameRate::Screen, FrameRate::High, FrameRate::Unlimited][i];
+                app.changed();
             }
             let line = row(app, "Sort songs by", "The order of the song list");
             let selected = app.config.sort as usize;
