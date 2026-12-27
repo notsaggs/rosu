@@ -8,6 +8,12 @@ during a call without opening a full-screen game.
 
 ![The window at several sizes](docs/window.jpg)
 
+## Download
+
+Get `ROSU.exe` from the [latest release](https://github.com/notsaggs/rosu/releases/latest) and run
+it: there is nothing to install. It needs 64-bit Windows 10 or 11. The file is not signed, so
+Windows may ask before it opens the first time.
+
 ## What it does
 
 - **Plays your osu! library.** It finds the osu! folder by itself and only reads it. You can also

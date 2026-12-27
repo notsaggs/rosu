@@ -315,8 +315,10 @@ pub fn load_config(storage: &Storage) -> Config {
     let saved = storage.load_config();
     let first_run = saved.is_none();
     let mut config = saved.unwrap_or_default();
-    if first_run {
-        config.osu_folder = find_osu();
+    // Also looks again when osu! was moved. A folder that is only out of reach, such as one on an
+    // unplugged drive, stays as it is unless another one turns up.
+    if first_run || config.osu_folder.as_ref().is_some_and(|f| !f.is_dir()) {
+        config.osu_folder = find_osu().or(config.osu_folder);
     }
     // Start from what the player already uses in osu!.
     let preferences = config.osu_folder.as_deref().map(OsuPreferences::read).unwrap_or_default();
