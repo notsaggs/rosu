@@ -50,7 +50,7 @@ Windows may ask before it opens the first time.
 | ↑ ↓ | Previous or next song |
 | ← → | Easier or harder (in Dock, the arrows swap roles) |
 | Enter | Play |
-| Type | Search |
+| Click the search box, then type | Search |
 | Esc | Pause, go back, clear the search |
 | Left Shift, held | Restart the song; choose another key in Settings |
 | Tab | Restart at once |

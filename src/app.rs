@@ -229,7 +229,7 @@ pub struct App {
     pub palette: Palette,
     last_frame: Instant,
     pub search: String,
-    /// The search box was clicked and shows a caret.
+    /// The search box was clicked: it shows a caret and gets what is typed, until a click elsewhere.
     pub searching: bool,
     /// Since when the restart key is down.
     restart_held: Option<Instant>,
@@ -1370,6 +1370,7 @@ impl App {
         if self.starting.is_some() {
             return;
         }
+        self.searching = false;
         self.begin(entry);
     }
 
@@ -1682,13 +1683,13 @@ impl App {
                 }
             }
             Input::Char(c) => {
-                let typing = matches!(self.screen, Screen::Select)
+                let typing = self.searching
+                    && matches!(self.screen, Screen::Select)
                     && self.intro.is_none()
                     && self.rebinding.is_none()
                     && self.starting.is_none();
                 // A leading space would only hide everything.
                 if typing && !c.is_control() && !(c == ' ' && self.search.is_empty()) {
-                    self.searching = true;
                     self.search.push(c);
                     self.refilter();
                 }
@@ -1904,7 +1905,7 @@ impl App {
                 VK_RETURN => self.play_selected(),
                 VK_F2 => self.select_random(),
                 VK_F5 => self.rescan(),
-                VK_BACK => {
+                VK_BACK if self.searching => {
                     self.search.pop();
                     self.refilter();
                 }
@@ -2018,5 +2019,48 @@ mod tests {
         assert!(!really_moved((500, 400), (497, 408)));
         assert!(really_moved((500, 400), (512, 400)));
         assert!(really_moved((500, 400), (500, 380)));
+    }
+
+    #[test]
+    fn the_search_box_types_only_after_a_click() {
+        for (layout, box_at, elsewhere) in [
+            (Layout::Window, (0.3, 0.052), (0.5, 0.35)),
+            (Layout::Dock, (0.26, 0.904), (0.07, 0.12)),
+            (Layout::Blades, (0.5, 0.043), (0.33, 0.96)),
+        ] {
+            let config = Config { layout, music_volume: 0.0, ..Default::default() };
+            // Drawing needs Direct3D, which some build machines lack.
+            let Ok(gfx) = new_graphics(None, (430, 860)) else { return };
+            let mut app = App::new(Storage::open(), config, gfx, (430, 860));
+            app.frame(Instant::now());
+            let click = |app: &mut App, (x, y): (f32, f32)| {
+                let (x, y) = ((app.size.0 as f32 * x) as i32, (app.size.1 as f32 * y) as i32);
+                for input in [Input::MouseDown(x, y), Input::MouseUp(x, y)] {
+                    app.on_input(input);
+                    app.frame(Instant::now());
+                }
+            };
+            let key = |app: &mut App, key| {
+                app.on_input(Input::KeyDown { key, repeat: false, at: Instant::now() });
+            };
+            let write = |app: &mut App, text: &str| {
+                text.chars().for_each(|c| app.on_input(Input::Char(c)));
+            };
+
+            write(&mut app, "love");
+            assert_eq!(app.search, "", "typed without a click in {layout:?}");
+            click(&mut app, box_at);
+            write(&mut app, "love");
+            key(&mut app, VK_BACK);
+            assert_eq!(app.search, "lov", "typed after a click in {layout:?}");
+            click(&mut app, elsewhere);
+            write(&mut app, "x");
+            key(&mut app, VK_BACK);
+            assert_eq!(app.search, "lov", "typed after a click elsewhere in {layout:?}");
+            click(&mut app, box_at);
+            key(&mut app, VK_ESCAPE);
+            write(&mut app, "x");
+            assert_eq!(app.search, "", "typed after Esc in {layout:?}");
+        }
     }
 }

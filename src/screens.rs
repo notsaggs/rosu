@@ -1482,6 +1482,7 @@ impl App {
         self.overlay_scroll = 0.0;
         self.rebinding = None;
         self.key_mode = None;
+        self.searching = false;
     }
 
     /// How much room the options of the open panel take.
