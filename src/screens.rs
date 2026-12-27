@@ -29,6 +29,8 @@ const ROW: f32 = 62.0;
 const LINE: f32 = 38.0;
 /// How many options each menu has.
 const SETTINGS: usize = 14;
+/// Room for the heart under the words of the menu.
+const SUPPORT: f32 = 44.0;
 const MODS: usize = 12;
 
 enum Action {
@@ -170,7 +172,7 @@ impl App {
             let x = if right { line + side::GAP } else { line - side::GAP - w };
             rect(x, middle - h / 2.0, w, h)
         };
-        let names = beside(170.0, 156.0);
+        let names = beside(170.0, 156.0 + SUPPORT);
         let sheet = match wide {
             true => {
                 let half = side::COLUMN + side::COLUMN_GAP;
@@ -250,7 +252,7 @@ impl App {
     }
 
     fn draw_words(&mut self, ui: &Ui, area: Rect, away: f32) {
-        let cell = area.h / 3.0;
+        let cell = (area.h - SUPPORT) / 3.0;
         let (side, align) = if self.side.right { (1.0, Align::Left) } else { (-1.0, Align::Right) };
         let words =
             [("Settings", Overlay::Settings), ("Mods", Overlay::Mods), ("Skins", Overlay::Skins)];
@@ -272,6 +274,27 @@ impl App {
             if clicked {
                 self.toggle(overlay);
             }
+        }
+        let by = -12.0 * away * side;
+        let line = rect(area.x + by, area.bottom() - SUPPORT + 14.0, area.w, 30.0);
+        self.draw_support(ui, line, align);
+    }
+
+    /// A heart that leads to the page of whoever made this.
+    fn draw_support(&mut self, ui: &Ui, area: Rect, align: Align) {
+        const SIZE: f32 = 15.0;
+        const HEART: f32 = 24.0;
+        let w = HEART + ui.g.text_width("Support", Font::Regular, SIZE) + 1.0;
+        let x = if align == Align::Left { area.x + 1.0 } else { area.right() - w };
+        let place = rect(x, area.y, w, area.h);
+        let (hovered, clicked) = ui.hit(place.inset_x(-8.0));
+        let ink = WHITE.alpha(if hovered { 1.0 } else { 0.6 });
+        let heart = if hovered { ui.palette.b.mix(WHITE, 0.35) } else { ink };
+        icons::heart(ui.g, (place.x + 7.5, place.center().1), hovered, heart);
+        let word = rect(place.x + HEART, place.y, w, place.h);
+        ui.g.text_shadowed("Support", Font::Regular, SIZE, word, Align::Left, ink, 1.0);
+        if clicked {
+            self.open_support();
         }
     }
 
@@ -1500,6 +1523,11 @@ impl App {
         icons::back(ui.g, (area.x + if hovered { 1.0 } else { 3.0 }, y), ink);
         let word = rect(area.x + 14.0, zone.y, 60.0, zone.h);
         ui.g.text_shadowed("Back", Font::Semibold, 14.5, word, Align::Left, ink, 1.0);
+
+        // Beside a window it is under the three words, which full screen does not have.
+        if self.panel == Overlay::Settings && !self.has_line() {
+            self.draw_support(ui, rect(area.x, area.y, area.w, zone.h), Align::Right);
+        }
 
         let body = rect(area.x - 12.0, area.y + header, area.w + 24.0, area.h - header);
         let limit = (height - body.h).max(0.0);

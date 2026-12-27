@@ -84,6 +84,10 @@ under the MIT licence. ROSU is a separate fan project: it is not made, endorsed 
 Star ratings come from [rosu-pp](https://github.com/MaxOhn/rosu-pp). Songs, covers and skins belong
 to their authors.
 
+## Support
+
+If you enjoy it, you can [support me on Ko-fi](https://ko-fi.com/notsag).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).

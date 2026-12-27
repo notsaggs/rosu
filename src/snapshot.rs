@@ -77,8 +77,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         app.frame(Instant::now());
         std::thread::sleep(Duration::from_millis(12));
     }
-    if get("words").is_some() {
-        app.panes[0].pointer.at = (20.0, 100.0);
+    // Where the mouse is over the menu: `words=75,272`.
+    if let Some(at) = get("words") {
+        let at = at.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+        app.panes[0].pointer.at = at.unwrap_or((20.0, 100.0));
     }
     match scene.as_str() {
         "select" => {}

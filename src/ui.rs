@@ -366,6 +366,24 @@ pub mod icons {
         corners(g, at, c, 2.0, -4.0);
     }
 
+    /// Fills up under the mouse.
+    pub fn heart(g: &Gfx, (x, y): (f32, f32), full: bool, c: Color) {
+        let shape: Vec<_> = (0..40)
+            .map(|i| {
+                let t = i as f32 / 40.0 * std::f32::consts::TAU;
+                let up = 13.0 * t.cos()
+                    - 5.0 * (2.0 * t).cos()
+                    - 2.0 * (3.0 * t).cos()
+                    - (4.0 * t).cos();
+                (x + 16.0 * t.sin().powi(3) * 0.42, y - 1.0 - up * 0.42)
+            })
+            .collect();
+        if full {
+            g.polygon(&shape, c);
+        }
+        g.outline(&shape, true, 1.5, c);
+    }
+
     /// Half-filled circle, for opacity.
     pub fn opacity(g: &Gfx, (x, y): (f32, f32), c: Color) {
         g.ring((x, y), 5.6, 1.5, c);

@@ -157,7 +157,7 @@ pub mod side {
     /// How far the shade reaches beyond what it is under.
     pub const SPREAD: f32 = 136.0;
     pub const REST: (f32, f32) = (34.0, 210.0);
-    pub const WORDS: (f32, f32) = (312.0, 330.0);
+    pub const WORDS: (f32, f32) = (312.0, 374.0);
     /// The same for two columns, and the most height they take.
     pub const WIDE_HEADER: f32 = 92.0;
     pub const WIDE: (f32, f32) = (2.0 * (COLUMN + COLUMN_GAP + SPREAD - 14.0), WIDE_HEADER + 160.0);
@@ -1559,6 +1559,18 @@ impl App {
 
     pub fn close(&mut self) {
         self.quit = true;
+    }
+
+    /// Opens the browser. Nothing is sent: it is the same as following a link.
+    pub fn open_support(&mut self) {
+        self.loader.spawn(|| {
+            window::open_page("https://ko-fi.com/notsag");
+            None
+        });
+        // In full screen the page would open behind the game.
+        if !self.has_line() {
+            self.minimize();
+        }
     }
 
     pub fn minimize(&mut self) {

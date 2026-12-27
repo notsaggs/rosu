@@ -579,3 +579,15 @@ pub fn show_error(text: &str) {
         MessageBoxW(None, &HSTRING::from(text), w!("ROSU"), MB_OK | MB_ICONERROR);
     }
 }
+
+/// Shows a page in the browser. Takes a moment, so not for the thread of the window.
+pub fn open_page(address: &'static str) {
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let address = HSTRING::from(address);
+        ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL);
+        if started {
+            CoUninitialize();
+        }
+    }
+}
