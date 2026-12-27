@@ -28,7 +28,7 @@ const ROW: f32 = 62.0;
 /// Height of an option in the menu beside the game.
 const LINE: f32 = 38.0;
 /// How many options each menu has.
-const SETTINGS: usize = 14;
+const SETTINGS: usize = 15;
 /// Room for the heart under the words of the menu.
 const SUPPORT: f32 = 44.0;
 const MODS: usize = 12;
@@ -1481,6 +1481,7 @@ impl App {
         self.panel = overlay;
         self.overlay_scroll = 0.0;
         self.rebinding = None;
+        self.key_mode = None;
     }
 
     /// How much room the options of the open panel take.
@@ -1623,17 +1624,30 @@ impl App {
                 app.changed();
             }
 
-            let line = row(app, &format!("Keys for {keys}K"), "Click one, then press the new key");
-            let bindings = app.config.bindings(keys);
-            let size = ((line.w - 90.0) / bindings.len() as f32).min(42.0);
-            let left = line.right() - size * bindings.len() as f32;
-            for (i, key) in bindings.iter().enumerate() {
-                let cell = rect(left + size * i as f32 + 5.0, line.y, size - 5.0, LINE);
+            let line = row(app, "Key mode", "Each one has keys of its own");
+            // The usual ones, and the one of the song when it is none of them.
+            let mut modes: Vec<u8> = (4..=9).chain([app.current_keys()]).collect();
+            modes.sort();
+            modes.dedup();
+            let names: Vec<String> = modes.iter().map(|mode| format!("{mode}K")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let selected = modes.iter().position(|mode| *mode == keys).unwrap_or(usize::MAX);
+            if let Some(i) = ui.segments(line, &names, selected) {
+                app.key_mode = Some(modes[i]);
+                app.rebinding = None;
+            }
+            let line = row(app, "Keys", "Click one, then press the new key");
+            let names: Vec<String> = app.config.bindings(keys).into_iter().map(key_name).collect();
+            let (cells, scale) = ui.key_cells(&names, line.w - 40.0);
+            let mut x = line.right() - cells.iter().sum::<f32>();
+            for (i, (name, w)) in names.iter().zip(cells).enumerate() {
+                let cell = rect(x + 5.0, line.y, w - 5.0, LINE);
+                x += w;
                 let waiting = app.rebinding == Some(i);
                 let (hovered, clicked) = ui.hit(cell);
-                let name = if waiting { "…".into() } else { key_name(*key) };
+                let name = if waiting { "…" } else { name };
                 let ink = if waiting { ui.palette.a.mix(WHITE, 0.45) } else { WHITE };
-                ui.label(&name, 14.0, cell, Align::Center, ink);
+                ui.label(name, 14.0 * scale, cell, Align::Center, ink);
                 let under = line.bottom() - 7.0;
                 let ink = ink.alpha(if waiting || hovered { 1.0 } else { 0.3 });
                 ui.g.line((cell.x, under), (cell.right(), under), 1.2, ink);

@@ -249,6 +249,8 @@ pub struct App {
     pub skins: Vec<SkinChoice>,
     pub scanning: Option<(usize, usize)>,
     pub rebinding: Option<usize>,
+    /// Key mode picked in the settings, instead of the one of the song.
+    pub key_mode: Option<u8>,
     pub toast: Option<(String, Instant)>,
     /// Best score before the play shown on the results screen.
     pub previous_best: Option<BestScore>,
@@ -400,6 +402,7 @@ impl App {
             skins: Vec::new(),
             scanning: None,
             rebinding: None,
+            key_mode: None,
             toast: None,
             previous_best: None,
             mouse_moved: now,
@@ -1927,6 +1930,11 @@ impl App {
 
     /// Key count whose bindings the settings screen shows.
     pub fn binding_keys(&self) -> u8 {
+        self.key_mode.unwrap_or_else(|| self.current_keys())
+    }
+
+    /// Key count of the song on screen, or of the ones in the list.
+    pub fn current_keys(&self) -> u8 {
         match (&self.screen, self.config.key_filter) {
             (Screen::Play(play) | Screen::Results(play), _) => play.prepared.map.keys,
             (_, 0) => self.selected_entry().map_or(4, |e| e.keys),

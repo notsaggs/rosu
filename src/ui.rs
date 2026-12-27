@@ -264,6 +264,61 @@ impl Ui<'_> {
         }
         clicked
     }
+
+    /// Widths for the names of keys side by side, and how much smaller their text has to be.
+    pub fn key_cells(&self, names: &[String], room: f32) -> (Vec<f32>, f32) {
+        let width = |name: &String| self.g.text_width(name, Font::Regular, 14.0) + 11.0;
+        share(room, 42.0, names.iter().map(width).collect())
+    }
+}
+
+/// Splits `room` evenly, up to `most` each, except that whoever needs more gets it. When there is
+/// not enough for all, everything shrinks by the factor that comes second.
+fn share(room: f32, most: f32, needs: Vec<f32>) -> (Vec<f32>, f32) {
+    let total: f32 = needs.iter().sum();
+    if total > room {
+        let scale = room / total;
+        return (needs.into_iter().map(|need| need * scale).collect(), scale);
+    }
+    let mut even = most;
+    // Those that need more than an even part leave less for the others, at most once each.
+    for _ in 0..=needs.len() {
+        let (wide, count) = needs
+            .iter()
+            .filter(|need| **need > even)
+            .fold((0.0, 0), |(sum, count), need| (sum + need, count + 1));
+        if count == needs.len() {
+            break;
+        }
+        even = even.min((room - wide) / (needs.len() - count) as f32);
+    }
+    (needs.into_iter().map(|need| need.max(even)).collect(), 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share;
+
+    #[test]
+    fn long_key_names_take_room_from_the_short_ones() {
+        // Four letters have room to spare.
+        assert_eq!(share(280.0, 42.0, vec![20.0; 4]), (vec![42.0; 4], 1.0));
+        // Seven with a long one in the middle fill the room exactly.
+        let (widths, scale) = share(280.0, 42.0, vec![20.0, 20.0, 20.0, 50.0, 20.0, 20.0, 20.0]);
+        assert_eq!((widths[3], scale), (50.0, 1.0));
+        assert!((widths.iter().sum::<f32>() - 280.0).abs() < 0.01);
+        assert!(widths[0] > 38.0);
+        // Too many for the room: all shrink together.
+        let (widths, scale) = share(280.0, 42.0, vec![20.0; 18]);
+        assert!(scale < 1.0 && (widths.iter().sum::<f32>() - 280.0).abs() < 0.01);
+        // Any mix of names stays inside.
+        for long in 0..=9 {
+            let needs: Vec<f32> = (0..9).map(|i| if i < long { 47.0 } else { 19.0 }).collect();
+            let (widths, scale) = share(280.0, 42.0, needs.clone());
+            assert!(widths.iter().sum::<f32>() <= 280.01);
+            assert!(widths.iter().zip(needs).all(|(w, need)| *w >= need * scale - 0.01));
+        }
+    }
 }
 
 /// Small line drawings, so that no icon font is needed.
