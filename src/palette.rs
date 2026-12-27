@@ -24,7 +24,7 @@ impl Palette {
         let mut buckets = [[0f32; 3]; HUES];
         let step = (rgba.len() / 4 / 8000).max(1) * 4;
         let mut samples = 0;
-        for p in rgba.chunks_exact(4).step_by(step / 4) {
+        for p in rgba.as_chunks::<4>().0.iter().step_by(step / 4) {
             samples += 1;
             let (h, s, v) = to_hsv([p[0], p[1], p[2]]);
             let weight = s * v;
@@ -61,6 +61,13 @@ impl Palette {
             from_hsv(hue, (b[1] / b[0].max(1e-6)).clamp(0.42, 0.68), 1.0)
         };
         Self { a: color(first, 0.0), b: second.map_or(color(first, 0.1), |i| color(i, 0.0)) }
+    }
+
+    /// Whether the difference is too small to see.
+    pub fn is_close(self, other: Self) -> bool {
+        let near =
+            |x: Color, y: Color| [x.r - y.r, x.g - y.g, x.b - y.b].iter().all(|d| d.abs() < 0.002);
+        near(self.a, other.a) && near(self.b, other.b)
     }
 
     pub fn mix(self, other: Self, t: f32) -> Self {

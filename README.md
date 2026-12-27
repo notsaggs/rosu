@@ -34,6 +34,7 @@ Windows may ask before it opens the first time.
   can be turned on in Settings.
 - **osu!'s rules.** Timing windows, long notes, health, score and scroll speed follow osu!stable.
 - **Portable.** One file of about 4 MB. Settings and scores are kept in a `data` folder beside it.
+- **Offline.** No account and no updates to wait for: nothing you play or own is sent anywhere.
 
 | Dock | Settings in Dock |
 | --- | --- |

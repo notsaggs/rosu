@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::UNIX_EPOCH;
@@ -10,6 +11,37 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::beatmap::{Beatmap, MODE_MANIA};
+
+/// Far above any real map; anything larger is not worth the memory.
+const MAX_MAP_BYTES: u64 = 32 << 20;
+
+/// Where a file named by a map is. `None` for names that lead out of the map's folder: maps come
+/// from strangers, and opening `\\server\file` would introduce the player to that server.
+pub fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
+    // Windows opens these as devices whatever folder they seem to be in.
+    let device = |part: &str| {
+        let stem = part.split(['.', ':']).next().unwrap_or("").trim_end().to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || ["COM", "LPT"]
+                .iter()
+                .any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n != "0"))
+    };
+    let fits = |part| match part {
+        Component::Normal(part) => !device(&part.to_string_lossy()),
+        part => part == Component::CurDir,
+    };
+    Path::new(name).components().all(fits).then(|| folder.join(name))
+}
+
+/// Reads a whole file unless it is larger than anything of its kind should be.
+pub fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(file.metadata()?.len().min(limit) as usize);
+    if io::Read::read_to_end(&mut io::Read::take(file, limit + 1), &mut bytes)? as u64 > limit {
+        return Err(io::Error::other("The file is too large"));
+    }
+    Ok(bytes)
+}
 
 /// What the song list needs to know about one difficulty.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,12 +72,16 @@ impl Entry {
     }
 
     pub fn background_path(&self) -> Option<PathBuf> {
-        self.background.as_ref().map(|b| self.folder().join(b))
+        inside(self.folder(), self.background.as_ref()?)
+    }
+
+    pub fn audio_path(&self) -> Option<PathBuf> {
+        inside(self.folder(), &self.audio_file)
     }
 
     /// `None` for maps of other modes and files that are not playable.
     fn read(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = read_limited(path, MAX_MAP_BYTES).ok()?;
         let map = Beatmap::parse(&String::from_utf8_lossy(&bytes))?;
         if map.mode != MODE_MANIA || map.notes.is_empty() {
             return None;
@@ -93,7 +129,9 @@ fn stars(bytes: &[u8]) -> f32 {
     rosu_pp::Beatmap::from_bytes(bytes)
         .ok()
         .and_then(|m| rosu_pp::Difficulty::new().checked_calculate(&m).ok())
-        .map_or(0.0, |d| d.stars() as f32)
+        .map(|d| d.stars() as f32)
+        .filter(|s| s.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// Remembers the result for every `.osu` file, including the ones that are not mania, so that
@@ -193,6 +231,9 @@ pub fn import(file: &Path, songs: &Path, skins: &Path) -> io::Result<(Package, P
         Some("osk") => (Package::Skin, skins),
         _ => return Err(io::Error::other("Only .osz and .osk files can be imported")),
     };
+    // Several files can be dropped at once, and they would unpack into the same place.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock();
     let name = file.file_stem().ok_or_else(|| io::Error::other("The file has no name"))?;
     let target = root.join(name);
     if target.exists() {
@@ -211,8 +252,12 @@ pub fn import(file: &Path, songs: &Path, skins: &Path) -> io::Result<(Package, P
 fn unpack(file: &Path, target: &Path) -> io::Result<()> {
     /// Far above any real package; stops zip bombs from filling the disk.
     const MAX_BYTES: u64 = 2 << 30;
+    const MAX_FILES: usize = 20_000;
     let mut archive = zip::ZipArchive::new(io::BufReader::new(std::fs::File::open(file)?))
         .map_err(io::Error::other)?;
+    if archive.len() > MAX_FILES {
+        return Err(io::Error::other("The package has too many files"));
+    }
     std::fs::create_dir_all(target)?;
     let mut left = MAX_BYTES;
     for i in 0..archive.len() {
@@ -240,6 +285,70 @@ fn unpack(file: &Path, target: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn maps_stay_in_their_folder() {
+        let folder = Path::new("C:/Songs/1 A - B");
+        for name in ["bg.jpg", "sb/bg.jpg", "sb\\bg.jpg", "./bg.jpg", "común.png", "console.png"] {
+            assert_eq!(inside(folder, name), Some(folder.join(name)), "{name}");
+        }
+        for name in [
+            "../bg.jpg",
+            "sb/../../bg.jpg",
+            "/bg.jpg",
+            "C:/bg.jpg",
+            "C:bg.jpg",
+            "//server/share/bg.jpg",
+            "\\\\server\\share\\bg.jpg",
+            "\\\\?\\C:\\bg.jpg",
+            "nul",
+            "sb/COM1.jpg",
+            "aux .png",
+        ] {
+            assert_eq!(inside(folder, name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn large_files_are_not_read() {
+        let file = std::env::temp_dir().join(format!("rosu-large-{}", std::process::id()));
+        std::fs::write(&file, [1; 100]).unwrap();
+        assert_eq!(read_limited(&file, 100).unwrap(), [1; 100]);
+        assert!(read_limited(&file, 99).is_err());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn packages_dropped_together_do_not_mix() {
+        let root = std::env::temp_dir().join(format!("rosu-together-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let songs = root.join("Songs");
+        let options = zip::write::SimpleFileOptions::default();
+        let packages: Vec<_> = (0..6).map(|i| root.join(format!("{i}.osz"))).collect();
+        for (i, package) in packages.iter().enumerate() {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(package).unwrap());
+            for file in 0..40 {
+                zip.start_file(format!("{i}-{file}.osu"), options).unwrap();
+                zip.write_all(b"data").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        std::thread::scope(|scope| {
+            for package in &packages {
+                scope.spawn(|| import(package, &songs, &songs).map(|_| ()).unwrap());
+            }
+        });
+        for i in 0..6 {
+            let files: Vec<_> = std::fs::read_dir(songs.join(i.to_string())).unwrap().collect();
+            assert_eq!(files.len(), 40, "package {i}");
+            for file in files {
+                let name = file.unwrap().file_name().into_string().unwrap();
+                assert!(name.starts_with(&format!("{i}-")), "{name} in package {i}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn imports_packages_safely() {

@@ -9,7 +9,7 @@ use crate::audio::{Audio, Pcm, builtin_hit};
 use crate::beatmap::{Beatmap, NoteSound, SampleSet};
 use crate::game::{Event, Game, NoteState};
 use crate::gfx::Rect;
-use crate::library::Entry;
+use crate::library::{Entry, inside};
 use crate::mods::Mods;
 use crate::palette::Palette;
 use crate::playfield::{ColumnTimes, Cover, Track, View};
@@ -52,7 +52,9 @@ impl Prepared {
         }
         let audio = match decoded {
             Some(audio) => audio,
-            None => Pcm::decode(&entry.folder().join(&map.audio_file))
+            None => inside(entry.folder(), &map.audio_file)
+                .ok_or("its audio is outside the map's folder".to_string())
+                .and_then(|path| Pcm::decode(&path))
                 .map(Arc::new)
                 .map_err(|e| format!("Could not play the song: {e}"))?,
         };
@@ -78,6 +80,8 @@ impl Sounds {
         let map_files = FileIndex::new(folder);
         let skin_files = skin_folder.map(FileIndex::new);
         let mut cache: HashMap<String, Option<Arc<Pcm>>> = HashMap::new();
+        // Real maps stay far below this, even those that play every note of a piano.
+        let mut frames_left: usize = 200_000_000;
         let mut open = |source: &str, files: &FileIndex, name: &str| -> Option<Arc<Pcm>> {
             let key = format!("{source}:{name}");
             cache
@@ -87,7 +91,10 @@ impl Sounds {
                     // a missing file, so they decode to a single silent frame.
                     let path = files.sound(name)?;
                     let silence = || Pcm { rate: 48_000, frames: vec![[0; 2]] };
-                    Some(Arc::new(Pcm::decode(path).unwrap_or_else(|_| silence())))
+                    let pcm = Pcm::decode(path).ok().filter(|p| p.frames.len() <= frames_left);
+                    let pcm = pcm.unwrap_or_else(silence);
+                    frames_left = frames_left.saturating_sub(pcm.frames.len());
+                    Some(Arc::new(pcm))
                 })
                 .clone()
         };
@@ -374,6 +381,26 @@ impl Play {
         self.clock = SongClock::default();
     }
 
+    /// Goes on from `freeze_at` to `time`, which is `now` on the wall clock. Only for snapshots.
+    pub fn step_to(&mut self, from: f64, time: f64, now: Instant) {
+        let end = self.animation_clock(now);
+        let mut t = from;
+        while t < time {
+            t = (t + 4.0).min(time);
+            self.game.autoplay(t);
+            self.game.advance(t);
+            let clock = end - (time - t);
+            for event in std::mem::take(&mut self.game.events) {
+                if let Event::Judged { column, judgement, .. } = event {
+                    self.columns[usize::from(column)].hit = clock;
+                    self.judgement = Some((judgement, clock));
+                    self.combo_changed = clock;
+                }
+            }
+        }
+        self.resting = time / self.rate() - FORMAT_OFFSET - self.options.offset;
+    }
+
     fn handle_events(&mut self, now: Instant, audio: &Audio) {
         let clock = self.animation_clock(now);
         for event in std::mem::take(&mut self.game.events) {
@@ -448,6 +475,7 @@ impl Play {
         ((self.time(now) - first) / (last - first).max(1.0)).clamp(0.0, 1.0) as f32
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a self,
         now: Instant,

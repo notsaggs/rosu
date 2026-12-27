@@ -1155,7 +1155,7 @@ impl App {
             [(0.0, 0.0), (hidden, 0.0), (clear, 1.0), (1.0, 1.0)]
         };
         match layout {
-            Layout::Window => g.clip_round(field, RADIUS, || g.masked(field, fade, draw)),
+            Layout::Window => g.masked_round(field, RADIUS, fade, draw),
             // Light may spill over the sides of the lanes.
             _ => g.masked(rect(field.x - 90.0, field.y, field.w + 180.0, field.h), fade, draw),
         }

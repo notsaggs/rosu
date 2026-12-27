@@ -34,18 +34,26 @@ pub struct Track {
     pub scroll: ScrollMap,
     /// Position of the start and end of every note.
     pub notes: Vec<(f64, f64)>,
+    /// Up to each note, how far the longest one so far goes. Finds the first that still shows.
+    reach: Vec<f64>,
     pub bars: Vec<f64>,
 }
 
 impl Track {
     pub fn new(map: &Beatmap) -> Self {
         let scroll = ScrollMap::new(map, false);
+        let notes: Vec<_> = map
+            .notes
+            .iter()
+            .map(|n| (scroll.position(n.start), scroll.position(n.end_time())))
+            .collect();
+        let longest = |far: &mut f64, note: &(f64, f64)| {
+            *far = far.max(note.1);
+            Some(*far)
+        };
         Self {
-            notes: map
-                .notes
-                .iter()
-                .map(|n| (scroll.position(n.start), scroll.position(n.end_time())))
-                .collect(),
+            reach: notes.iter().scan(f64::MIN, longest).collect(),
+            notes,
             bars: map.bar_lines().into_iter().map(|t| scroll.position(t)).collect(),
             scroll,
         }
@@ -116,7 +124,8 @@ impl View<'_> {
         let now = self.track.scroll.position(self.time);
         let fraction = |position: f64| ((position - now) / self.visible_ms) as f32;
         let mut visible = Vec::with_capacity(64);
-        for (i, note) in self.map.notes.iter().enumerate() {
+        let first = self.track.reach.partition_point(|r| fraction(*r) < -0.4);
+        for (i, note) in self.map.notes.iter().enumerate().skip(first) {
             let (start, end) = self.track.notes[i];
             let head = fraction(start);
             if head > 1.2 {
@@ -170,4 +179,47 @@ impl View<'_> {
 
 pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::Mods;
+
+    #[test]
+    fn long_notes_stay_while_shorter_ones_pass() {
+        let mut text = String::from("osu file format v14\n[General]\nMode: 3\n[HitObjects]\n");
+        text += "64,192,1000,128,0,60000:0:0:0:0:\n";
+        for i in 0..200 {
+            text += &format!("192,192,{},1,0\n", 1500 + i * 250);
+        }
+        let map = Beatmap::parse(&text).unwrap();
+        let (game, track) = (Game::new(&map, Mods::default()), Track::new(&map));
+        let view = |time| View {
+            area: Rect::default(),
+            map: &map,
+            game: &game,
+            track: &track,
+            columns: &[],
+            time,
+            clock: 0.0,
+            visible_ms: 500.0,
+            cover: Cover::None,
+            judgement: None,
+            combo_changed: 0.0,
+            combo_break: None,
+            opacity: 1.0,
+            upwards: false,
+            key_labels: &[],
+            show_health: false,
+            palette: Palette::default(),
+        };
+        let columns =
+            |time| view(time).visible_notes().iter().map(|n| n.column).collect::<Vec<_>>();
+        assert!(columns(0.0).is_empty());
+        // From 200 ms behind to 600 ms ahead, and always the hold that is still going on.
+        assert_eq!(columns(30_000.0), [1, 1, 1, 0]);
+        assert_eq!(columns(59_000.0), [0]);
+        assert!(columns(61_000.0).is_empty());
+    }
 }

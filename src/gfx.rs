@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
@@ -55,7 +56,7 @@ impl Color {
     }
 
     fn key(self) -> [u8; 4] {
-        [self.r, self.g, self.b, self.a].map(|c| (c * 255.0) as u8)
+        [self.r, self.g, self.b, self.a].map(|c| (c * 255.0).round() as u8)
     }
 }
 
@@ -176,6 +177,28 @@ struct Layout {
 
 type LayoutKey = (String, Font, u32, u32, Align);
 
+/// Positions and colours of up to four stops, rounded.
+type GradientKey = [(u16, [u8; 4]); 4];
+
+/// Moves the strongest opacity out of the stops, so that a gradient can fade without becoming
+/// another gradient. `None` when there is nothing to see.
+fn normalized<const N: usize>(
+    stops: [(f32, Color); N],
+) -> Option<(GradientKey, [D2D1_GRADIENT_STOP; N], f32)> {
+    let opacity = stops.iter().map(|s| s.1.a).fold(0.0, f32::max);
+    if opacity <= 0.0 {
+        return None;
+    }
+    let stops = stops.map(|(position, c)| (position, Color { a: c.a / opacity, ..c }));
+    let mut key = GradientKey::default();
+    for (i, slot) in key.iter_mut().enumerate() {
+        let (position, color) = stops[i.min(N - 1)];
+        *slot = ((position * 65_535.0).round() as u16, color.key());
+    }
+    let stops = stops.map(|(position, c)| D2D1_GRADIENT_STOP { position, color: c.d2d() });
+    Some((key, stops, opacity))
+}
+
 struct Swap {
     chain: IDXGISwapChain2,
     waitable: HANDLE,
@@ -215,7 +238,9 @@ pub struct Gfx {
     brush: ID2D1SolidColorBrush,
     round: ID2D1StrokeStyle,
     layouts: RefCell<HashMap<LayoutKey, Layout>>,
-    stops: RefCell<HashMap<[[u8; 4]; 2], ID2D1GradientStopCollection>>,
+    /// Making a gradient is slow, and most are drawn again in the next frame, so they are kept.
+    linear: RefCell<HashMap<GradientKey, ID2D1LinearGradientBrush>>,
+    radial: RefCell<HashMap<GradientKey, ID2D1RadialGradientBrush>>,
     transform: Cell<Matrix3x2>,
     pub bitmap_limit: u32,
 }
@@ -248,7 +273,7 @@ impl Gfx {
                     Default::default(),
                     D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                     None,
-                    D3D11_SDK_VERSION as u32,
+                    D3D11_SDK_VERSION,
                     Some(&mut device),
                     None,
                     None,
@@ -292,7 +317,8 @@ impl Gfx {
                 brush,
                 round,
                 layouts: Default::default(),
-                stops: Default::default(),
+                linear: Default::default(),
+                radial: Default::default(),
                 transform: Cell::new(Matrix3x2::identity()),
                 bitmap_limit,
             };
@@ -377,8 +403,11 @@ impl Gfx {
         if self.layouts.borrow().len() > 600 {
             self.layouts.borrow_mut().clear();
         }
-        if self.stops.borrow().len() > 600 {
-            self.stops.borrow_mut().clear();
+        if self.linear.borrow().len() > 600 {
+            self.linear.borrow_mut().clear();
+        }
+        if self.radial.borrow().len() > 600 {
+            self.radial.borrow_mut().clear();
         }
         unsafe {
             if let Some(target) = &self.surfaces[index].target {
@@ -415,7 +444,8 @@ impl Gfx {
             let mut out = Vec::with_capacity((size.width * size.height * 4) as usize);
             for y in 0..size.height {
                 let row = map.bits.add((y * map.pitch) as usize);
-                for p in std::slice::from_raw_parts(row, size.width as usize * 4).chunks_exact(4) {
+                for p in std::slice::from_raw_parts(row, size.width as usize * 4).as_chunks::<4>().0
+                {
                     let a = u32::from(p[3]);
                     let un =
                         |c: u8| (u32::from(c) * 255).checked_div(a).unwrap_or(0).min(255) as u8;
@@ -467,6 +497,27 @@ impl Gfx {
 
     /// Multiplies the opacity of `draw` by a vertical gradient of (position, opacity) stops.
     pub fn masked(&self, area: Rect, stops: [(f32, f32); 4], draw: impl FnOnce()) {
+        self.mask(area, None, stops, draw);
+    }
+
+    /// Like [`Gfx::masked`], also cut to round corners. One step is half the work of two.
+    pub fn masked_round(
+        &self,
+        area: Rect,
+        radius: f32,
+        stops: [(f32, f32); 4],
+        draw: impl FnOnce(),
+    ) {
+        self.mask(area, self.rounded(area, radius).ok(), stops, draw);
+    }
+
+    fn mask(
+        &self,
+        area: Rect,
+        shape: Option<ID2D1Geometry>,
+        stops: [(f32, f32); 4],
+        draw: impl FnOnce(),
+    ) {
         let stops =
             stops.map(|(position, a)| D2D1_GRADIENT_STOP { position, color: WHITE.alpha(a).d2d() });
         unsafe {
@@ -479,8 +530,10 @@ impl Gfx {
             });
             let mut parameters = layer(area, 1.0);
             parameters.opacityBrush = ManuallyDrop::new(brush.ok());
+            parameters.geometricMask = ManuallyDrop::new(shape);
             self.ctx.PushLayer(&parameters, None);
             ManuallyDrop::drop(&mut parameters.opacityBrush);
+            ManuallyDrop::drop(&mut parameters.geometricMask);
         }
         draw();
         unsafe { self.ctx.PopLayer() }
@@ -499,9 +552,12 @@ impl Gfx {
     }
 
     pub fn clip_round(&self, area: Rect, radius: f32, draw: impl FnOnce()) {
+        self.clip_to(area, self.rounded(area, radius), draw);
+    }
+
+    fn rounded(&self, area: Rect, radius: f32) -> Result<ID2D1Geometry> {
         let shape = D2D1_ROUNDED_RECT { rect: area.d2d(), radiusX: radius, radiusY: radius };
-        let shape = unsafe { self.factory.CreateRoundedRectangleGeometry(&shape) };
-        self.clip_to(area, shape.and_then(|s| s.cast()), draw);
+        unsafe { self.factory.CreateRoundedRectangleGeometry(&shape)?.cast() }
     }
 
     pub fn clip_polygon(&self, points: &[(f32, f32)], draw: impl FnOnce()) {
@@ -537,61 +593,63 @@ impl Gfx {
                     draw(&self.brush);
                 }
                 Paint::Linear(from, to, a, b) => {
-                    let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: point(from),
-                        endPoint: point(to),
-                    };
-                    let brush = self
-                        .stops(a, b)
-                        .and_then(|s| self.ctx.CreateLinearGradientBrush(&ends, None, &s));
-                    if let Ok(brush) = brush {
-                        draw(&brush);
-                    }
+                    self.draw_linear(point(from), point(to), [(0.0, a), (1.0, b)], draw);
                 }
                 Paint::Stops(from, to, stops) => {
-                    let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: point(from),
-                        endPoint: point(to),
-                    };
-                    let stops =
-                        stops.map(|(position, c)| D2D1_GRADIENT_STOP { position, color: c.d2d() });
-                    let brush = self
-                        .collection(&stops)
-                        .and_then(|s| self.ctx.CreateLinearGradientBrush(&ends, None, &s));
-                    if let Ok(brush) = brush {
-                        draw(&brush);
-                    }
+                    self.draw_linear(point(from), point(to), stops, draw);
                 }
                 Paint::Radial(center, radius, a, b) => {
-                    let shape = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: point(center),
-                        gradientOriginOffset: Vector2::default(),
-                        radiusX: radius,
-                        radiusY: radius,
+                    let Some((key, stops, opacity)) = normalized([(0.0, a), (1.0, b)]) else {
+                        return;
                     };
-                    let brush = self
-                        .stops(a, b)
-                        .and_then(|s| self.ctx.CreateRadialGradientBrush(&shape, None, &s));
-                    if let Ok(brush) = brush {
-                        draw(&brush);
-                    }
+                    let mut cache = self.radial.borrow_mut();
+                    let brush = match cache.entry(key) {
+                        Entry::Occupied(brush) => brush.into_mut(),
+                        Entry::Vacant(place) => {
+                            let shape = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES::default();
+                            let brush = self.collection(&stops).and_then(|stops| {
+                                self.ctx.CreateRadialGradientBrush(&shape, None, &stops)
+                            });
+                            let Ok(brush) = brush else { return };
+                            place.insert(brush)
+                        }
+                    };
+                    brush.SetCenter(point(center));
+                    brush.SetRadiusX(radius);
+                    brush.SetRadiusY(radius);
+                    brush.SetOpacity(opacity);
+                    draw(brush);
                 }
             }
         }
     }
 
-    fn stops(&self, a: Color, b: Color) -> Result<ID2D1GradientStopCollection> {
-        let key = [a.key(), b.key()];
-        if let Some(stops) = self.stops.borrow().get(&key) {
-            return Ok(stops.clone());
+    unsafe fn draw_linear<const N: usize>(
+        &self,
+        from: Vector2,
+        to: Vector2,
+        stops: [(f32, Color); N],
+        draw: impl FnOnce(&ID2D1Brush),
+    ) {
+        let Some((key, stops, opacity)) = normalized(stops) else { return };
+        let mut cache = self.linear.borrow_mut();
+        unsafe {
+            let brush = match cache.entry(key) {
+                Entry::Occupied(brush) => brush.into_mut(),
+                Entry::Vacant(place) => {
+                    let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+                    let brush = self
+                        .collection(&stops)
+                        .and_then(|stops| self.ctx.CreateLinearGradientBrush(&ends, None, &stops));
+                    let Ok(brush) = brush else { return };
+                    place.insert(brush)
+                }
+            };
+            brush.SetStartPoint(from);
+            brush.SetEndPoint(to);
+            brush.SetOpacity(opacity);
+            draw(brush);
         }
-        let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: a.d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: b.d2d() },
-        ];
-        let stops = self.collection(&stops)?;
-        self.stops.borrow_mut().insert(key, stops.clone());
-        Ok(stops)
     }
 
     fn collection(&self, stops: &[D2D1_GRADIENT_STOP]) -> Result<ID2D1GradientStopCollection> {
@@ -671,7 +729,7 @@ impl Gfx {
     pub fn image(&self, w: u32, h: u32, rgba: &[u8]) -> Result<Image> {
         assert_eq!(rgba.len(), w as usize * h as usize * 4);
         let mut bgra = Vec::with_capacity(rgba.len());
-        for p in rgba.chunks_exact(4) {
+        for p in rgba.as_chunks::<4>().0 {
             let a = u32::from(p[3]);
             let pre = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
             bgra.extend([pre(p[2]), pre(p[1]), pre(p[0]), p[3]]);
@@ -876,6 +934,7 @@ impl Gfx {
     }
 
     /// Text with a soft dark edge, readable over whatever the desktop shows behind it.
+    #[allow(clippy::too_many_arguments)]
     pub fn text_shadowed(
         &self,
         text: &str,

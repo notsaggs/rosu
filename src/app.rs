@@ -194,12 +194,16 @@ pub struct Side {
     pub line_at: f32,
 }
 
+type LineLook = ((i32, i32), f32, Palette, (f32, f32, bool, bool));
+
 /// One of the small windows that float beside the main one.
 #[derive(Clone, Copy)]
 pub struct Pane {
     pub pointer: Pointer,
     /// Where it was last placed, unless it is hidden.
     pub area: Option<[i32; 4]>,
+    /// What its picture shows, while that is only the line: size, scale, and how the line looks.
+    drawn: Option<LineLook>,
 }
 
 pub struct App {
@@ -262,6 +266,8 @@ pub struct App {
     folder_skin: Option<FolderSkin>,
     starting: Option<Starting>,
     requests: u64,
+    /// How many scans of the library were started; only the last one counts.
+    scans: u64,
     preview_due: Option<Instant>,
     /// Audio file of the current preview, its samples, and the playing track.
     preview: Option<(PathBuf, Option<Arc<Pcm>>, u64)>,
@@ -371,7 +377,7 @@ impl App {
             searching: false,
             restart_held: None,
             caret_shown: false,
-            panes: [Pane { pointer: Pointer::NONE, area: None }; window::PANES],
+            panes: [Pane { pointer: Pointer::NONE, area: None, drawn: None }; window::PANES],
             side: Side {
                 line: 0.0,
                 words: 0.0,
@@ -407,6 +413,7 @@ impl App {
             folder_skin: None,
             starting: None,
             requests: 0,
+            scans: 0,
             preview_due: None,
             preview: None,
             pointer: Pointer::NONE,
@@ -599,7 +606,12 @@ impl App {
             })
         });
         if let Some(wanted) = wanted {
-            self.palette = self.palette.mix(wanted, 1.0 - (-dt * 7.0).exp());
+            // Arrives at some point, so that nothing has to be drawn again for a change that
+            // nobody can see.
+            self.palette = match self.palette.is_close(wanted) {
+                true => wanted,
+                false => self.palette.mix(wanted, 1.0 - (-dt * 7.0).exp()),
+            };
         }
     }
 
@@ -612,7 +624,8 @@ impl App {
         }
         let game = wanted.or(current).unwrap_or([120, 60, self.size.0 as i32, self.size.1 as i32]);
         let places = self.pane_places(game);
-        let Some(mut gfx) = self.gfx.take() else { return };
+        // Gone when the graphics card could not be had back at once.
+        let Some(mut gfx) = self.gfx.take() else { return self.rebuild_graphics() };
         let mut result = gfx.resize(0, self.size);
         if result.is_ok() {
             gfx.begin(0);
@@ -777,6 +790,17 @@ impl App {
         place: Option<[i32; 4]>,
     ) -> windows::core::Result<()> {
         let Some([_, _, w, h]) = place else { return Ok(()) };
+        let scale = self.pane_scale();
+        // The line hardly ever changes, and it is there during the whole song.
+        let side = &self.side;
+        let resting = side.words <= 0.0 && side.open <= 0.0;
+        let look = (side.line, side.line_at, side.right, side.wide);
+        let drawn = resting.then_some(((w, h), scale, self.palette, look));
+        if drawn.is_some() && self.panes[index].drawn == drawn {
+            self.panes[index].pointer.settle();
+            return Ok(());
+        }
+        self.panes[index].drawn = drawn;
         gfx.resize(1 + index, (w.max(1) as u32, h.max(1) as u32))?;
         gfx.begin(1 + index);
         let claimed = Cell::new(false);
@@ -788,17 +812,12 @@ impl App {
             cursor: &cursor,
             palette: self.palette,
         };
-        let scale = self.pane_scale();
         let area = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
         gfx.set_transform(Matrix3x2::scale(scale, scale));
         self.draw_side(&ui, area);
         let result = gfx.end();
         let pointer = &mut self.panes[index].pointer;
-        if std::mem::take(&mut pointer.released) {
-            pointer.origin = None;
-        }
-        pointer.pressed = false;
-        pointer.wheel = 0.0;
+        pointer.settle();
         if pointer.at != Pointer::NONE.at
             && let Some(window) = &self.window
         {
@@ -872,6 +891,9 @@ impl App {
         self.gfx = None;
         self.covers.clear();
         self.folder_skin = None;
+        for pane in &mut self.panes {
+            pane.drawn = None;
+        }
         match new_graphics(self.window.as_ref(), self.size) {
             Ok(gfx) => self.gfx = Some(gfx),
             Err(_) => {
@@ -898,13 +920,19 @@ impl App {
 
     fn on_message(&mut self, message: Message) {
         match message {
-            Message::Scan(ScanEvent::Progress { done, total }) => {
+            // Overtaken by a newer scan, which knows of more songs.
+            Message::Scan(id, _) if id != self.scans => {}
+            Message::Scan(_, ScanEvent::Progress { done, total }) => {
                 self.scanning = Some((done, total));
             }
-            Message::Scan(ScanEvent::Done { entries, cache }) => {
+            Message::Scan(_, ScanEvent::Done { entries, cache }) => {
                 self.scanning = None;
                 self.entries = entries;
-                self.storage.save("library.json", &cache);
+                let storage = self.storage.clone();
+                self.loader.spawn(move || {
+                    storage.save("library.json", &cache);
+                    None
+                });
                 let last = self.config.last_map.clone();
                 self.refilter();
                 if let Some((song, difficulty)) = self.find(&last) {
@@ -1014,7 +1042,9 @@ impl App {
             self.start_preview();
         }
         self.loop_preview(now);
-        if self.unsaved_since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(2)) {
+        // The disk can take its time, and a song may not wait for it.
+        let saving_is_due = |t| now.duration_since(t) > Duration::from_secs(2);
+        if !self.playing() && self.unsaved_since.is_some_and(saving_is_due) {
             self.save();
         }
     }
@@ -1044,8 +1074,10 @@ impl App {
             roots.push(OsuPreferences::read(osu).songs.unwrap_or_else(|| osu.join("Songs")));
         }
         self.scanning = Some((0, 0));
-        let cache = self.storage.load::<Cache>("library.json").unwrap_or_default();
-        self.loader.scan(roots, cache);
+        self.scans += 1;
+        let storage = self.storage.clone();
+        let cache = move || storage.load::<Cache>("library.json").unwrap_or_default();
+        self.loader.scan(self.scans, roots, cache);
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
@@ -1192,7 +1224,7 @@ impl App {
             self.audio.stop();
             return;
         };
-        let path = entry.folder().join(&entry.audio_file);
+        let Some(path) = entry.audio_path() else { return };
         // Other difficulties of the same song keep it playing.
         if self.preview.as_ref().is_some_and(|p| p.0 == path) {
             return;
@@ -1346,8 +1378,9 @@ impl App {
         self.ensure_skin(entry.keys);
         self.starting = Some(Starting { request, entry: entry.clone(), prepared: None });
         // The preview usually has the song decoded already.
-        let path = entry.folder().join(&entry.audio_file);
-        let decoded = self.preview.as_ref().filter(|p| p.0 == path).and_then(|p| p.1.clone());
+        let path = entry.audio_path();
+        let decoded =
+            self.preview.as_ref().filter(|p| Some(&p.0) == path.as_ref()).and_then(|p| p.1.clone());
         let folder = self.skin_folder();
         let (mods, map_sounds) = (self.config.mods, self.config.map_sounds);
         self.loader.spawn(move || {

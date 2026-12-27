@@ -84,7 +84,7 @@ fn best_match(
 fn similarity(a: &[f32], b: &[f32]) -> f32 {
     // Eight sums at a time, which the compiler turns into vector instructions.
     let (mut product, mut energy) = ([0.0f32; 8], [0.0f32; 8]);
-    for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
         for i in 0..8 {
             product[i] += a[i] * b[i];
             energy[i] += b[i] * b[i];

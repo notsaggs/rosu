@@ -25,6 +25,15 @@ impl Pointer {
     /// A pointer that touches nothing, for content behind an overlay.
     pub const NONE: Self =
         Self { at: (-1e6, -1e6), origin: None, pressed: false, released: false, wheel: 0.0 };
+
+    /// Forgets what counted for one frame only.
+    pub fn settle(&mut self) {
+        if std::mem::take(&mut self.released) {
+            self.origin = None;
+        }
+        self.pressed = false;
+        self.wheel = 0.0;
+    }
 }
 
 pub struct Ui<'a> {

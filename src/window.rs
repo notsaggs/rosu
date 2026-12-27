@@ -345,7 +345,8 @@ unsafe fn create(
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             lpszClassName: class,
-            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
             ..Default::default()
         });
         let topmost = if topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };

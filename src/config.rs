@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +163,7 @@ pub struct BestScore {
 pub type Scores = HashMap<String, BestScore>;
 
 /// Everything the app writes lives under one folder.
+#[derive(Clone)]
 pub struct Storage {
     pub root: PathBuf,
 }
@@ -173,7 +175,8 @@ impl Storage {
         let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("data")));
         let profile = std::env::var_os("LOCALAPPDATA").map(|p| Path::new(&p).join("ROSU"));
         for root in [beside, profile].into_iter().flatten() {
-            let probe = root.join(".write-test");
+            // A name of its own, or two copies that start together get in each other's way.
+            let probe = root.join(format!(".write-test-{}", std::process::id()));
             if std::fs::create_dir_all(&root).is_ok() && std::fs::write(&probe, "").is_ok() {
                 let _ = std::fs::remove_file(probe);
                 return Self { root };
@@ -209,6 +212,9 @@ impl Storage {
 
     /// Writes to a temporary file first so a crash cannot leave half a file behind.
     pub fn save<T: Serialize>(&self, name: &str, value: &T) {
+        // The song list is saved in the background and may not meet another save halfway.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock();
         let path = self.root.join(name);
         let temporary = path.with_extension("tmp");
         let Ok(text) = serde_json::to_vec_pretty(value) else { return };

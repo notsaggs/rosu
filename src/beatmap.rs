@@ -1,5 +1,6 @@
 //! Parser for the `.osu` format, limited to what osu!mania needs.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const MODE_MANIA: u8 = 3;
@@ -153,10 +154,10 @@ impl Beatmap {
                         "PreviewTime" => map.preview_time = num(value).unwrap_or(-1.0),
                         "SampleSet" => default_set = SampleSet::from_name(value),
                         "Mode" => map.mode = value.parse().unwrap_or(0),
-                        "Title" => map.title = value.to_string(),
-                        "Artist" => map.artist = value.to_string(),
-                        "Creator" => map.creator = value.to_string(),
-                        "Version" => map.version = value.to_string(),
+                        "Title" => map.title = short(value),
+                        "Artist" => map.artist = short(value),
+                        "Creator" => map.creator = short(value),
+                        "Version" => map.version = short(value),
                         "Source" => map.source = value.to_string(),
                         "Tags" => map.tags = value.to_string(),
                         "BeatmapSetID" => map.set_id = value.parse().unwrap_or(0),
@@ -225,13 +226,15 @@ impl Beatmap {
         let end = self.last_note();
         let reds: Vec<_> = self.timing.iter().filter(|t| t.uninherited).collect();
         let mut totals: Vec<(f64, f64)> = Vec::new();
+        let mut places = HashMap::new();
         for (i, point) in reds.iter().enumerate() {
             // osu! counts the first point from zero so that intros are not lost.
             let from = if i == 0 { 0.0 } else { point.time };
             let to = reds.get(i + 1).map_or(end, |n| n.time);
             let length = (to.min(end) - from).max(0.0);
             let key = (point.beat_length * 1000.0).round() / 1000.0;
-            match totals.iter_mut().find(|(k, _)| *k == key) {
+            let place = *places.entry(key.to_bits()).or_insert(totals.len());
+            match totals.get_mut(place) {
                 Some((_, total)) => *total += length,
                 None => totals.push((key, length)),
             }
@@ -269,6 +272,11 @@ impl Beatmap {
         }
         bars
     }
+}
+
+/// Titles and names end up on screen, where nobody reads more than this.
+fn short(s: &str) -> String {
+    s.chars().take(300).collect()
 }
 
 fn num(s: &str) -> Option<f64> {

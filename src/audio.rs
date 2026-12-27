@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::library::read_limited;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
@@ -24,9 +25,13 @@ pub struct Pcm {
     pub frames: Vec<[i16; 2]>,
 }
 
+/// An hour and a half at 48 kHz, which takes about a gigabyte. Longer songs end there: a small
+/// file of silence could go on for days.
+const MAX_FRAMES: usize = 48_000 * 60 * 90;
+
 impl Pcm {
     pub fn decode(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let bytes = read_limited(path, 1 << 30).map_err(|e| e.to_string())?;
         Self::decode_bytes(bytes, path.extension().and_then(|e| e.to_str()))
     }
 
@@ -71,11 +76,17 @@ impl Pcm {
             pcm.rate = buffer.spec().rate();
             buffer.copy_to_vec_interleaved(&mut samples);
             match samples.len() / buffer.frames() {
+                0 => break,
                 1 => pcm.frames.extend(samples.iter().map(|s| [*s, *s])),
                 n => pcm.frames.extend(samples.chunks_exact(n).map(|c| [c[0], c[1]])),
             }
+            if pcm.frames.len() > MAX_FRAMES {
+                break;
+            }
         }
-        if pcm.frames.is_empty() { Err("no audio decoded".into()) } else { Ok(pcm) }
+        // The rate divides later on, and a damaged file can claim anything.
+        let sound = !pcm.frames.is_empty() && (1_000..=768_000).contains(&pcm.rate);
+        if sound { Ok(pcm) } else { Err("no audio decoded".into()) }
     }
 
     pub fn duration_ms(&self) -> f64 {
@@ -383,11 +394,15 @@ fn run_device(mixer: &mut Mixer, clock: &Mutex<Clock>) -> windows::core::Result<
 
         // Shared mode always mixes in 32-bit float.
         let format = MixFormat(client.GetMixFormat()?);
+        if (*format.0).wBitsPerSample != 32 {
+            // Writing floats into anything smaller would run past the end of the buffer.
+            return Err(windows::core::Error::from(AUDCLNT_E_UNSUPPORTED_FORMAT));
+        }
         let (rate, channels) = ((*format.0).nSamplesPerSec, usize::from((*format.0).nChannels));
         let (mut default, mut unit, mut min, mut max) = (0, 0, 0, 0);
         client.GetSharedModeEnginePeriod(format.0, &mut default, &mut unit, &mut min, &mut max)?;
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
-        client.InitializeSharedAudioStream(flags as u32, min, format.0, None)?;
+        client.InitializeSharedAudioStream(flags, min, format.0, None)?;
 
         let event = Event(CreateEventW(None, false, false, None)?);
         client.SetEventHandle(event.0)?;

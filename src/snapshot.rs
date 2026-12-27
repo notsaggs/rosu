@@ -3,6 +3,10 @@
 //!
 //! Keys: `size=420x840`, `song=<search>`, `skin=<name>`, `at=<seconds>`, `opacity=0.65`,
 //! `keys=4`, `up=1`, `layout=dock|blades`, `mods=HD,50`. Nothing is saved.
+//!
+//! `frames=120` renders that many at 60 a second, to files numbered in place of `#` in the name.
+//! With it, `sizes=0:420x840,30:900x560` resizes the window from those frames on and `walk=28`
+//! goes to the next song every so many frames. `bench=1` prints how long frames take.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -100,11 +104,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         app.frame(Instant::now());
     }
     if get("bench").is_some() {
-        let start = Instant::now();
-        for _ in 0..500 {
-            app.frame(Instant::now());
-        }
-        println!("{:.2} ms per frame", start.elapsed().as_secs_f64() * 2.0);
+        println!("{}", bench(&mut app, get("at").and_then(|v| v.parse().ok()).unwrap_or(30.0)));
+    }
+    if get("clean").is_some()
+        && let Screen::Play(play) = &mut app.screen
+    {
+        // Without the note about autoplay. The notes go on being played.
+        play.options.autoplay = false;
+    }
+    if let Some(count) = get("frames").and_then(|v| v.parse().ok()) {
+        return sequence(&mut app, out, count, &options);
     }
     let save = |surface: usize, (w, h): (u32, u32), out: &str| {
         let pixels = app.read_frame(surface)?;
@@ -118,6 +127,86 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 save(1 + i, (w as u32, h as u32), &format!("{out}.{x}.{y}.png"))?;
             }
         }
+    }
+    Ok(())
+}
+
+/// How long the processor works on each frame, while the song goes on as it would at 60 a second.
+fn bench(app: &mut App, start: f64) -> String {
+    const STEP: f64 = 1000.0 / 60.0;
+    let begin = Instant::now();
+    let mut times: Vec<f64> = (0..900)
+        .map(|i| {
+            let now = begin + Duration::from_secs_f64(f64::from(i) * STEP / 1000.0);
+            if let Screen::Play(play) = &mut app.screen {
+                let time = start * 1000.0 + f64::from(i) * STEP;
+                play.step_to(time - STEP, time, now);
+            }
+            let started = Instant::now();
+            app.frame(now);
+            started.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    let (half, most) = (times[times.len() / 2], times[times.len() * 99 / 100]);
+    format!("{mean:.3} ms per frame, half within {half:.3}, 99% within {most:.3}")
+}
+
+fn sequence(
+    app: &mut App,
+    out: &str,
+    count: u32,
+    options: &HashMap<&str, &str>,
+) -> Result<(), String> {
+    const STEP: f64 = 1000.0 / 60.0;
+    let number = |key: &str| options.get(key).and_then(|v| v.parse::<f64>().ok());
+    let start = number("at").unwrap_or(30.0) * 1000.0;
+    // Frames between one song and the next, which need not be whole, after some at rest.
+    let (walk, hold) = (number("walk"), number("hold").unwrap_or(0.0));
+    let walked = |i: u32| walk.map_or(0.0, |n| ((f64::from(i) - hold) / n + 1.0).floor().max(0.0));
+    let mut sizes = Vec::new();
+    for key in options.get("sizes").into_iter().flat_map(|s| s.split(',')) {
+        let parse = || {
+            let (frame, size) = key.split_once(':')?;
+            let (w, h) = size.split_once('x')?;
+            Some((frame.parse::<f64>().ok()?, w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
+        };
+        sizes.push(parse().ok_or("sizes takes frame:WxH")?);
+    }
+    let begin = Instant::now();
+    for i in 0..count {
+        let now = begin + Duration::from_secs_f64(f64::from(i) * STEP / 1000.0);
+        if let Some((_, w, h)) = sizes.first().copied() {
+            let (mut w, mut h) = (w, h);
+            for pair in sizes.windows(2) {
+                // Overshoots a little and settles, like a hand that lets go of the edge.
+                let x = ((f64::from(i) - pair[1].0) / 16.0).clamp(0.0, 1.0) - 1.0;
+                let eased = 1.0 + 2.0 * x.powi(3) + x.powi(2);
+                w += (pair[1].1 - pair[0].1) * eased;
+                h += (pair[1].2 - pair[0].2) * eased;
+            }
+            app.size = (w.round() as u32, h.round() as u32);
+        }
+        if i > 0 && walked(i) > walked(i - 1) {
+            app.move_selection(1);
+        }
+        app.receive();
+        if let Screen::Play(play) = &mut app.screen {
+            let time = start + f64::from(i) * STEP;
+            play.step_to(time - STEP, time, now);
+        }
+        app.frame(now);
+        let (w, h) = app.size;
+        let pixels = app.read_frame(0)?;
+        image::save_buffer(
+            out.replace('#', &format!("{i:04}")),
+            &pixels,
+            w,
+            h,
+            image::ColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

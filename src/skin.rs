@@ -7,8 +7,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::gfx::{Align, Color, Font, Gfx, Image, Rect, WHITE, rect};
+use crate::library::read_limited;
+use crate::loader::read_image;
 use crate::palette::Palette;
 use crate::playfield::{View, ease_out};
 use crate::score::Judgement;
@@ -24,6 +27,9 @@ const FALLBACK: Theme = Theme::Glass;
 
 /// Long-note bodies can be 32,000 pixels tall; the part near the tail is all that ever shows.
 const MAX_IMAGE_HEIGHT: u32 = 8192;
+
+/// All pictures of a skin together, for one key count.
+const MAX_SKIN_BYTES: usize = 1 << 30;
 
 pub struct RawImage {
     width: u32,
@@ -69,9 +75,7 @@ impl FileIndex {
     fn image(&self, name: &str) -> Option<RawImage> {
         [("@2x", 2.0), ("", 1.0)].into_iter().find_map(|(suffix, density)| {
             let path = self.find(&format!("{name}{suffix}"), &["png", "jpg", "jpeg"])?;
-            let bytes = std::fs::read(path).ok()?;
-            let image = image::load_from_memory(&bytes).ok()?;
-            let mut image = image.into_rgba8();
+            let mut image = read_image(path)?.into_rgba8();
             if image.height() > MAX_IMAGE_HEIGHT {
                 image = image::imageops::crop_imm(&image, 0, 0, image.width(), MAX_IMAGE_HEIGHT)
                     .to_image();
@@ -86,10 +90,16 @@ impl FileIndex {
         })
     }
 
-    /// `name-0`, `name-1`… when present, otherwise the single `name`.
-    fn frames(&self, name: &str) -> Vec<RawImage> {
-        let frames: Vec<_> = (0..240).map_while(|i| self.image(&format!("{name}-{i}"))).collect();
-        if frames.is_empty() { self.image(name).into_iter().collect() } else { frames }
+    /// `name-0`, `name-1`… when present, otherwise the single `name`. Stops when `room`, which is
+    /// in bytes, is used up.
+    fn frames(&self, name: &str, room: &AtomicUsize) -> Vec<RawImage> {
+        let image = |name: &str| {
+            let image = self.image(name)?;
+            let used = |left: usize| left.checked_sub(image.rgba.len());
+            room.try_update(Ordering::Relaxed, Ordering::Relaxed, used).is_ok().then_some(image)
+        };
+        let frames: Vec<_> = (0..240).map_while(|i| image(&format!("{name}-{i}"))).collect();
+        if frames.is_empty() { image(name).into_iter().collect() } else { frames }
     }
 }
 
@@ -117,7 +127,7 @@ impl RawSkin {
         let files = FileIndex::new(folder);
         let ini = files
             .find("skin", &["ini"])
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|p| read_limited(p, 1 << 20).ok())
             .map(|b| SkinIni::parse(&String::from_utf8_lossy(&b)))
             .unwrap_or_default();
         let config = ini.mania(keys);
@@ -171,6 +181,7 @@ impl RawSkin {
         names.dedup_by(|a, b| a.0 == b.0);
         let queue = Mutex::new(names);
         let images = Mutex::new(HashMap::new());
+        let room = AtomicUsize::new(MAX_SKIN_BYTES);
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(6));
         std::thread::scope(|scope| {
             for _ in 0..threads {
@@ -178,7 +189,7 @@ impl RawSkin {
                     loop {
                         let Some((name, animated)) = queue.lock().unwrap().pop() else { break };
                         let frames = if animated {
-                            files.frames(&name)
+                            files.frames(&name, &room)
                         } else {
                             files.image(&name).into_iter().collect()
                         };
@@ -515,18 +526,19 @@ impl SkinArt {
         // Drawn at its natural scale downwards from the tail; the end of the image repeats.
         let scale = area.w / image.w;
         let natural = image.h * scale;
-        let mut y = area.y;
         // Tiny patterns would need thousands of copies; stretching looks the same.
         if natural < 12.0 {
             g.draw_image(image, area, opacity);
             return;
         }
-        while y < area.bottom() {
+        // Only what is on screen: the tail of a long note can be any distance above it.
+        let above = (s.top - area.y).max(0.0);
+        let mut y = if above > 0.0 { s.top - above % natural } else { area.y };
+        let bottom = area.bottom().min(s.bottom);
+        while y < bottom {
             let h = natural.min(area.bottom() - y);
-            if y + h >= s.top {
-                let part = rect(0.0, 0.0, image.w, h / scale);
-                g.draw_image_part(image, part, rect(area.x, y, area.w, h), opacity);
-            }
+            let part = rect(0.0, 0.0, image.w, h / scale);
+            g.draw_image_part(image, part, rect(area.x, y, area.w, h), opacity);
             y += natural;
         }
     }

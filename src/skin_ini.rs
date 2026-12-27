@@ -229,7 +229,7 @@ pub fn default_column_name(column: usize, keys: usize) -> &'static str {
     if keys % 2 == 1 && column == keys / 2 {
         return "S";
     }
-    if column.min(keys - 1 - column) % 2 == 0 { "1" } else { "2" }
+    if column.min(keys - 1 - column).is_multiple_of(2) { "1" } else { "2" }
 }
 
 fn list(value: &str, out: &mut [f32]) {

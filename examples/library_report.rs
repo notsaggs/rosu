@@ -8,7 +8,7 @@ fn main() {
     let root = PathBuf::from(std::env::args().nth(1).expect("pass a Songs folder"));
     let (tx, rx) = channel();
     let start = Instant::now();
-    scan(&[root.clone()], Cache::default(), &tx);
+    scan(std::slice::from_ref(&root), Cache::default(), &tx);
     let first = start.elapsed();
     let Some(ScanEvent::Done { entries, cache }) = rx.try_iter().last() else {
         panic!("no result")
@@ -36,6 +36,6 @@ fn main() {
     };
     warn("no star rating", &|e| e.stars <= 0.0);
     warn("odd BPM", &|e| !(30.0..1000.0).contains(&e.bpm));
-    warn("missing audio", &|e| !e.folder().join(&e.audio_file).is_file());
+    warn("missing audio", &|e| !e.audio_path().is_some_and(|a| a.is_file()));
     warn("missing background", &|e| e.background_path().is_some_and(|b| !b.is_file()));
 }

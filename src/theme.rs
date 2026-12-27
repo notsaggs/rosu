@@ -135,8 +135,9 @@ impl Theme {
         flip.apply(g, || {
             let width = lanes.right() - lanes.left;
             let area = rect(lanes.left, lanes.top, width, lanes.bottom - lanes.top);
+            let notes = view.visible_notes();
             view.covered(g, area, lanes.hit, || {
-                for note in view.visible_notes() {
+                for note in &notes {
                     let opacity = if note.missed { 0.3 } else { 1.0 };
                     let head = lanes.y(note.head);
                     let tail = note.tail.map(|t| lanes.y(t));
@@ -144,7 +145,8 @@ impl Theme {
                 }
             });
             for column in 0..lanes.count {
-                self.draw_effects(g, view, &lanes, column);
+                let holding = notes.iter().any(|n| n.column == column && n.held);
+                self.draw_effects(g, view, &lanes, column, holding);
             }
         });
         for column in 0..lanes.count {
@@ -314,11 +316,10 @@ impl Theme {
         }
     }
 
-    fn draw_effects(self, g: &Gfx, view: &View, l: &Lanes, column: usize) {
+    fn draw_effects(self, g: &Gfx, view: &View, l: &Lanes, column: usize, holding: bool) {
         const LIFE: f32 = 420.0;
         let color = self.color(column, l.count, l.palette);
         let (x, w) = (l.center(column), l.column);
-        let holding = view.visible_notes().iter().any(|n| n.column == column && n.held);
         let age = if holding {
             ((view.clock + column as f64 * 140.0) % f64::from(LIFE)) as f32
         } else {
@@ -560,7 +561,7 @@ pub fn thousands(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
