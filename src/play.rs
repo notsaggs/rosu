@@ -470,6 +470,12 @@ impl Play {
     }
 
     /// 0.0..=1.0 through the notes.
+    /// How long the song has been going and how long it is, in real milliseconds.
+    pub fn elapsed(&self, now: Instant) -> (f64, f64) {
+        let last = self.prepared.map.last_note();
+        (self.time(now).clamp(0.0, last) / self.rate(), last / self.rate())
+    }
+
     pub fn progress(&self, now: Instant) -> f32 {
         let (first, last) = (self.prepared.map.first_note(), self.prepared.map.last_note());
         ((self.time(now) - first) / (last - first).max(1.0)).clamp(0.0, 1.0) as f32

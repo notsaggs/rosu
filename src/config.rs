@@ -91,6 +91,8 @@ pub struct Config {
     /// Virtual-key code that starts the song over when held.
     pub restart_key: u16,
     pub always_on_top: bool,
+    /// Tell Discord which song is being played.
+    pub discord: bool,
     pub frame_rate: FrameRate,
     /// 0 shows every key count.
     pub key_filter: u8,
@@ -122,6 +124,7 @@ impl Default for Config {
             mods: Mods::default(),
             restart_key: 0xa0, // left Shift
             always_on_top: true,
+            discord: true,
             frame_rate: FrameRate::Screen,
             key_filter: 4,
             sort: Sort::Title,

@@ -60,3 +60,8 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+# Only to play the part of Discord in a test.
+[dev-dependencies.windows]
+version = "0.101"
+features = ["Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security"]

@@ -2,6 +2,7 @@ pub mod app;
 pub mod audio;
 pub mod beatmap;
 pub mod config;
+pub mod discord;
 pub mod game;
 pub mod gfx;
 pub mod library;

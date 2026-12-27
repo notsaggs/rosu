@@ -28,7 +28,7 @@ const ROW: f32 = 62.0;
 /// Height of an option in the menu beside the game.
 const LINE: f32 = 38.0;
 /// How many options each menu has.
-const SETTINGS: usize = 16;
+const SETTINGS: usize = 17;
 /// Room for the heart under the words of the menu.
 const SUPPORT: f32 = 44.0;
 const MODS: usize = 12;
@@ -1698,6 +1698,11 @@ impl App {
             let line = row(app, "Always on top", "Ctrl+Alt+O hides and shows it from anywhere");
             if ui.toggle(line, app.config.always_on_top) {
                 app.toggle_topmost();
+                app.changed();
+            }
+            let line = row(app, "Show in Discord", "Friends see the song you play, and its mods");
+            if ui.toggle(line, app.config.discord) {
+                app.config.discord = !app.config.discord;
                 app.changed();
             }
             let line = row(app, "Skin", "Your osu! skins work here too");

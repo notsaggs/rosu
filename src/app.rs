@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::HANDLE;
 use windows_numerics::Matrix3x2;
@@ -13,6 +13,7 @@ use crate::audio::{Audio, Pcm};
 use crate::config::{
     BestScore, Config, Direction, Layout, OsuPreferences, Scores, Sort, Storage, find_osu,
 };
+use crate::discord::{Discord, Presence};
 use crate::gfx::{Gfx, Image, Rect, rect};
 use crate::library::{Cache, Entry, Package, ScanEvent, import, subfolders};
 use crate::loader::{CoverSize, Loader, Message};
@@ -259,6 +260,10 @@ pub struct App {
     mouse_rest: (i32, i32),
     /// Seconds since the app opened, while its logo is on screen.
     pub intro: Option<f32>,
+    discord: Option<Discord>,
+    /// When to look again at what Discord should show.
+    discord_due: Instant,
+    opened: SystemTime,
     pub audio: Audio,
 
     storage: Storage,
@@ -303,6 +308,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut app = App::new(storage, config, gfx, size);
     app.window = Some(window);
     app.intro = Some(0.0);
+    app.discord = Discord::start();
     app.rescan();
     app.main_loop();
     Ok(())
@@ -408,6 +414,9 @@ impl App {
             mouse_moved: now,
             mouse_rest: (0, 0),
             intro: None,
+            discord: None,
+            discord_due: now,
+            opened: SystemTime::now(),
             audio,
             storage,
             loader: Loader::default(),
@@ -757,7 +766,7 @@ impl App {
         let right = !has_line || right_room >= wide - 60.0 || right_room >= left_room;
         let (lead_inside, w, h) = if self.side.open > 0.0 {
             let content = self.panel_height() + side::PANEL.1;
-            let room = if has_line { (anchor.h + 60.0).max(600.0) } else { work.h };
+            let room = if has_line { (anchor.h + 90.0).max(600.0) } else { work.h };
             let glide = (lead - closed) * ease_out(self.side.open);
             (closed + glide, wide, content.min(room).min(work.h))
         } else if self.side.words > 0.0 {
@@ -1035,7 +1044,63 @@ impl App {
         }
     }
 
+    /// What Discord says about the player.
+    fn presence(&self, now: Instant) -> Presence {
+        let unix = |at: SystemTime| {
+            at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+        };
+        let (Screen::Play(play) | Screen::Results(play)) = &self.screen else {
+            return Presence {
+                details: "In the menu".into(),
+                state: "Choosing a song".into(),
+                about: "ROSU, osu!mania on your desktop".into(),
+                start: Some(unix(self.opened)),
+                ..Default::default()
+            };
+        };
+        let (entry, score) = (&play.entry, &play.game.score);
+        let mut mods = play.prepared.mods.codes();
+        if play.options.no_fail {
+            mods.push("NF".into());
+        }
+        let mut parts = match (&self.screen, play.state) {
+            (Screen::Results(_), _) => {
+                let accuracy = score.accuracy() * 100.0;
+                vec![format!("{} rank", score.rank().label()), format!("{accuracy:.2}%")]
+            }
+            (_, State::Paused) => vec!["Paused".into()],
+            (_, State::Failed) => vec!["Failed".into()],
+            _ if play.options.autoplay => vec!["Watching autoplay".into()],
+            _ => Vec::new(),
+        };
+        parts.push(format!("{}K", entry.keys));
+        parts.push(format!("{:.2}★", entry.stars));
+        if !mods.is_empty() {
+            parts.push(mods.join(" "));
+        }
+        let mut presence = Presence {
+            details: format!("{} - {}", entry.artist, entry.title),
+            state: parts.join(" · "),
+            about: format!("{}, mapped by {}", entry.version, entry.creator),
+            set: Some(play.prepared.map.set_id).filter(|id| *id > 0),
+            ..Default::default()
+        };
+        if self.playing() {
+            let (elapsed, length) = play.elapsed(now);
+            let start = unix(SystemTime::now()) - elapsed as i64;
+            (presence.start, presence.end) = (Some(start), Some(start + length as i64));
+        }
+        presence
+    }
+
     fn tick(&mut self, now: Instant) {
+        if self.discord.is_some() && now >= self.discord_due {
+            self.discord_due = now + Duration::from_millis(400);
+            let presence = self.config.discord.then(|| self.presence(now));
+            if let Some(discord) = &mut self.discord {
+                discord.show(presence);
+            }
+        }
         if let Screen::Play(play) = &mut self.screen {
             play.update(now, &self.audio);
             if play.state == State::Finished {

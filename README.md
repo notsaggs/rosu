@@ -36,7 +36,10 @@ Windows may ask before it opens the first time.
   limit for the least delay. Hits are timed when the key arrives, whatever the frame rate.
 - **osu!'s rules.** Timing windows, long notes, health, score and scroll speed follow osu!stable.
 - **Portable.** One file of about 4 MB. Settings and scores are kept in a `data` folder beside it.
-- **Offline.** No account and no updates to wait for: nothing you play or own is sent anywhere.
+- **Shows in Discord.** If Discord is open, your friends see the song, its cover and your mods. Turn
+  it off with "Show in Discord" in Settings.
+- **Offline.** No account and no updates to wait for. ROSU itself sends nothing over the internet;
+  only the Discord app on your PC is told what you play, and only while that option is on.
 
 | Dock | Settings in Dock |
 | --- | --- |
